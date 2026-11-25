@@ -1,8 +1,0 @@
-blank_issues_enabled: true
-contact_links:
-  - name: YDB documentation
-    url: https://ydb.tech/docs/en/
-    about: Connection setup and YDB search features.
-  - name: LlamaIndex documentation
-    url: https://developers.llamaindex.ai/python/framework/
-    about: LlamaIndex concepts, APIs, and examples.
