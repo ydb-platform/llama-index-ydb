@@ -6,11 +6,13 @@ import re
 import struct
 import threading
 import time
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Sequence, TypeGuard, Union
 
-import ydb
 import ydb_dbapi
+
+import ydb
 from llama_index.core.bridge.pydantic import Field, PrivateAttr
 from llama_index.core.schema import BaseNode, MetadataMode
 from llama_index.core.vector_stores.types import (
@@ -25,6 +27,8 @@ from llama_index.core.vector_stores.utils import (
     node_to_metadata_dict,
 )
 
+from ._filters import NodePredicate, metadata_key_types
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_TABLE_NAME = "llamaindex_nodes"
@@ -32,6 +36,7 @@ DEFAULT_EMBED_DIM = 1536
 DEFAULT_BATCH_SIZE = 100
 DEFAULT_INDEX_NAME = "llamaindex_vector_index"
 DEFAULT_FULLTEXT_INDEX_NAME = "llamaindex_fulltext_index"
+DEFAULT_METADATA_INDEX_NAME = "llamaindex_metadata_index"
 DEFAULT_INDEX_LEVELS = 2
 DEFAULT_INDEX_CLUSTERS = 128
 # None: do not emit the PRAGMA, so the server default applies
@@ -167,7 +172,7 @@ def _rows_to_result(
 
 
 def _rows_to_nodes(
-    rows: List[Dict[str, Any]], node_ids: Sequence[str]
+    rows: List[Dict[str, Any]], node_ids: Optional[Sequence[str]]
 ) -> List[BaseNode]:
     """Convert get_nodes rows to nodes with embeddings, in requested id order, without duplicates."""
     by_id: Dict[str, BaseNode] = {}
@@ -177,9 +182,12 @@ def _rows_to_nodes(
         if raw:
             node.embedding = _bytes_to_vector(raw)
         by_id[row["node_id"]] = node
+    if node_ids is None:
+        return list(by_id.values())
     ordered: List[BaseNode] = []
     seen = set()
-    for node_id in node_ids:
+    for raw_id in node_ids:
+        node_id = str(raw_id)
         if node_id in by_id and node_id not in seen:
             seen.add(node_id)
             ordered.append(by_id[node_id])
@@ -202,7 +210,7 @@ def _find_index(indexes: Sequence[Any], name: str) -> Optional[Any]:
 
 def _validate_identifier(name: str, what: str) -> str:
     """Allow only letters, digits and underscores, since names are put into YQL text."""
-    if not isinstance(name, str) or not _IDENTIFIER.match(name):
+    if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
         raise ValueError(
             f"Invalid {what}: {name!r}. Use letters, digits and underscores only."
         )
@@ -246,7 +254,7 @@ class YDBVectorStore(BasePydanticVectorStore):
 
     Enable ``fulltext_index_enabled`` for BM25 search. Native HybridRank requires
     ``hybrid_search_enabled``, ``index_enabled``, and ``fulltext_index_enabled``.
-    Metadata filters are not supported yet.
+    Use indexed_metadata_keys to enable a shared YDB JSON index on metadata.
 
     Examples:
         ```python
@@ -280,6 +288,8 @@ class YDBVectorStore(BasePydanticVectorStore):
     fulltext_index_enabled: bool
     fulltext_index_name: str
     hybrid_search_enabled: bool
+    indexed_metadata_keys: dict[str, str]
+    metadata_index_name: str
     credentials: Any = Field(default=None, exclude=True)
 
     _connection: Any = PrivateAttr(default=None)
@@ -314,6 +324,10 @@ class YDBVectorStore(BasePydanticVectorStore):
         fulltext_index_enabled: bool = False,
         fulltext_index_name: str = DEFAULT_FULLTEXT_INDEX_NAME,
         hybrid_search_enabled: bool = False,
+        indexed_metadata_keys: (
+            Mapping[str, str] | Iterable[tuple[str, str]] | None
+        ) = None,
+        metadata_index_name: str = DEFAULT_METADATA_INDEX_NAME,
     ) -> None:
         """
         Args:
@@ -341,6 +355,9 @@ class YDBVectorStore(BasePydanticVectorStore):
             fulltext_index_name: name of the fulltext index.
             hybrid_search_enabled: enable native HybridRank when both index flags
                 are enabled. Also enables standalone BM25 search.
+            indexed_metadata_keys: Pairs of JSON keys and YDB scalar types (Utf8, Int64, Double).
+                Configuring keys enables lazy creation of a single index on the metadata JSON.
+            metadata_index_name: Name of the shared JSON index.
             stores_text / is_embedding_query / flat_metadata: base model fields.
                 They exist so that ``from_dict(store.to_dict())`` works; leave the
                 defaults when creating a store by hand. ``credentials`` are never
@@ -358,6 +375,18 @@ class YDBVectorStore(BasePydanticVectorStore):
             f"{index_name}__temp",
         ):
             raise ValueError("Fulltext and vector index names must be distinct")
+        _validate_identifier(metadata_index_name, "metadata_index_name")
+        key_types = metadata_key_types(
+            indexed_metadata_keys.items()
+            if isinstance(indexed_metadata_keys, Mapping)
+            else indexed_metadata_keys or ()
+        )
+        if key_types and metadata_index_name in (
+            index_name,
+            f"{index_name}__temp",
+            fulltext_index_name,
+        ):
+            raise ValueError("Metadata and search index names must be distinct")
         _positive_int(embed_dim, "embed_dim")
         _positive_int(batch_size, "batch_size")
         _positive_int(index_config_levels, "index_config_levels")
@@ -390,6 +419,8 @@ class YDBVectorStore(BasePydanticVectorStore):
             fulltext_index_enabled=fulltext_index_enabled,
             fulltext_index_name=fulltext_index_name,
             hybrid_search_enabled=hybrid_search_enabled,
+            indexed_metadata_keys=key_types,
+            metadata_index_name=metadata_index_name,
             stores_text=stores_text,
             is_embedding_query=is_embedding_query,
             flat_metadata=flat_metadata,
@@ -436,11 +467,6 @@ CREATE TABLE IF NOT EXISTS `{self.table_name}` (
         row.add_member("embedding", ydb.PrimitiveType.String)
         return ydb.ListType(row)
 
-    @staticmethod
-    def _ids_type() -> ydb.ListType:
-        """YDB type of a list of node ids."""
-        return ydb.ListType(ydb.PrimitiveType.Utf8)
-
     def _upsert_query(self) -> str:
         """Build the UPSERT statement that writes a batch of rows."""
         return f"""
@@ -456,12 +482,12 @@ SELECT node_id, ref_doc_id, text, metadata, embedding
 FROM AS_TABLE($rows);
 """
 
-    def _search_query(self, top_k: int) -> str:
-        """Search query; goes through the vector index when ``index_enabled`` is set."""
+    def _search_query(self, top_k: int, predicate: str = "") -> str:
+        """Rank the filtered set exactly; use the vector VIEW for unfiltered ANN."""
         _positive_int(top_k, "similarity_top_k")
         pragma = ""
         view = ""
-        if self.index_enabled:
+        if self.index_enabled and not predicate:
             pragma = self._vector_search_pragma()
             view = f" VIEW `{self.index_name}`"
         order = _strategy_sort_order(self.strategy)
@@ -474,6 +500,7 @@ SELECT
     `metadata`,
     Knn::{self.strategy.value}(`embedding`, $embedding) AS score
 FROM `{self.table_name}`{view}
+{f"WHERE {predicate}" if predicate else ""}
 ORDER BY score {order}
 LIMIT {top_k};
 """
@@ -485,20 +512,25 @@ LIMIT {top_k};
             f'PRAGMA ydb.KMeansTreeSearchTopSize="{self.index_tree_search_top_size}";\n'
         )
 
-    def _fulltext_search_query(self, top_k: int) -> str:
+    def _fulltext_search_query(self, top_k: int, predicate: str = "") -> str:
         score = "FulltextScore(`text`, $query_text)"
         return f"""
 DECLARE $query_text AS Utf8;
 
 SELECT `node_id`, `text`, `metadata`, {score} AS score
 FROM `{self.table_name}` VIEW `{self.fulltext_index_name}`
-WHERE {score} > 0
+WHERE {score} > 0{f" AND {predicate}" if predicate else ""}
 ORDER BY score DESC
 LIMIT {top_k};
 """
 
     def _hybrid_search_query(
-        self, top_k: int, text_top_k: int, vector_top_k: int, alpha: float
+        self,
+        top_k: int,
+        text_top_k: int,
+        vector_top_k: int,
+        alpha: float,
+        predicate: str = "",
     ) -> str:
         return f"""{self._vector_search_pragma()}
 DECLARE $query_text AS Utf8;
@@ -506,6 +538,7 @@ DECLARE $embedding AS String;
 
 SELECT `node_id`, `text`, `metadata`
 FROM `{self.table_name}`
+{f"WHERE {predicate}" if predicate else ""}
 ORDER BY HybridRank(
     FullTextScore(`text`, $query_text),
     Knn::{self.strategy.value}(`embedding`, $embedding),
@@ -525,24 +558,27 @@ DELETE FROM `{self.table_name}`
 WHERE `ref_doc_id` = $ref_doc_id;
 """
 
-    def _get_by_ids_query(self) -> str:
-        """Build the statement that selects nodes by id."""
-        return f"""
-DECLARE $ids AS List<Utf8>;
-
-SELECT `node_id`, `text`, `metadata`, `embedding`
-FROM `{self.table_name}`
-WHERE `node_id` IN $ids;
-"""
-
-    def _delete_by_ids_query(self) -> str:
-        """Build the statement that deletes nodes by id."""
-        return f"""
-DECLARE $ids AS List<Utf8>;
-
-DELETE FROM `{self.table_name}`
-WHERE `node_id` IN $ids;
-"""
+    def _node_selection(
+        self,
+        node_ids: Optional[List[str]],
+        filters: Optional[MetadataFilters],
+        *,
+        delete: bool,
+    ) -> tuple[str, dict]:
+        predicate = NodePredicate(filters, self.indexed_metadata_keys, node_ids)
+        if node_ids is not None and not node_ids:
+            return "", {}
+        if not predicate.sql:
+            if delete:
+                return "", {}
+            raise ValueError("node_ids must be provided without metadata filters")
+        operation = (
+            "DELETE" if delete else "SELECT `node_id`, `text`, `metadata`, `embedding`"
+        )
+        return (
+            f"{predicate.declarations}{operation} FROM `{self.table_name}` WHERE {predicate.sql};",
+            predicate.params,
+        )
 
     def _clear_query(self) -> str:
         """Build the statement that deletes every row of the table."""
@@ -593,12 +629,6 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
     );
     """
 
-    def _build_metadata_filters(
-        self,
-        filters: MetadataFilters,
-    ) -> tuple[str, dict]:
-        raise NotImplementedError("Metadata filters are not supported yet")
-
     def _search_params(self, embedding: Sequence[float]) -> dict:
         """Query parameters for the search statement."""
         return {"$embedding": (_vector_to_bytes(embedding), ydb.PrimitiveType.String)}
@@ -606,11 +636,6 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
     def _delete_params(self, ref_doc_id: str) -> dict:
         """Query parameters for deleting a source document."""
         return {"$ref_doc_id": (ref_doc_id, ydb.PrimitiveType.Utf8)}
-
-    def _ids_params(self, node_ids: Sequence[str]) -> tuple:
-        """Query parameters for a list of node ids, plus the normalized id list."""
-        id_list = [str(i) for i in node_ids]
-        return id_list, {"$ids": (id_list, self._ids_type())}
 
     def _table_path(self) -> str:
         """Full path of the table, as expected by the YDB table client."""
@@ -646,14 +671,15 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
                 "Set fulltext_index_enabled=True or hybrid_search_enabled=True "
                 "to use fulltext search"
             )
-        self._reject_filters(query.filters)
-        # NOTE: LlamaIndex passes node_ids=[] meaning "no restriction", so check truthiness
-        if query.node_ids or query.doc_ids:
-            raise NotImplementedError(
-                "node_ids / doc_ids in queries are not supported yet"
-            )
+        predicate = NodePredicate(
+            query.filters,
+            self.indexed_metadata_keys,
+            query.node_ids,
+            query.doc_ids,
+            hybrid_search=hybrid_search,
+        )
 
-        params = {}
+        params = predicate.params.copy()
         if text_search or hybrid_search:
             if not isinstance(query.query_str, str) or not query.query_str.strip():
                 raise ValueError(
@@ -681,7 +707,11 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
             else:
                 _positive_int(sparse_top_k, "sparse_top_k")
             if text_search:
-                return self._fulltext_search_query(sparse_top_k), params
+                return (
+                    predicate.declarations
+                    + self._fulltext_search_query(sparse_top_k, predicate.sql),
+                    params,
+                )
 
             vector_top_k = _positive_int(query.similarity_top_k, "similarity_top_k")
             hybrid_top_k = (
@@ -693,19 +723,18 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
             if not isinstance(alpha, (int, float)) or not 0.0 <= alpha <= 1.0:
                 raise ValueError("alpha must be between 0 and 1")
             return (
-                self._hybrid_search_query(
-                    hybrid_top_k, sparse_top_k, vector_top_k, alpha
+                predicate.declarations
+                + self._hybrid_search_query(
+                    hybrid_top_k, sparse_top_k, vector_top_k, alpha, predicate.sql
                 ),
                 params,
             )
 
-        return self._search_query(query.similarity_top_k), params
-
-    @staticmethod
-    def _reject_filters(filters: Optional[MetadataFilters]) -> None:
-        """Raise for metadata filters, which are not supported yet."""
-        if filters is not None:
-            raise NotImplementedError("Metadata filters are not supported yet")
+        return (
+            predicate.declarations
+            + self._search_query(query.similarity_top_k, predicate.sql),
+            params,
+        )
 
     @staticmethod
     def _rows_as_dicts(cursor: Any) -> List[Dict[str, Any]]:
@@ -803,6 +832,29 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
     ) -> List[Dict[str, Any]]:
         """Execute a statement on the async connection."""
         return await self._arun(await self._aget_connection(), query, params, ddl)
+
+    def _metadata_index_setup(self) -> _IndexSetup:
+        name = self.metadata_index_name
+        ddl = f"ALTER TABLE `{self.table_name}` ADD INDEX `{name}` GLOBAL USING json ON (`metadata`);"
+        return _IndexSetup(name, ddl, column="metadata")
+
+    def _needs_metadata_index(self, filters: Optional[MetadataFilters]) -> bool:
+        if not self.indexed_metadata_keys or filters is None:
+            return False
+        return any(
+            (
+                self._needs_metadata_index(item)
+                if isinstance(item, MetadataFilters)
+                else item.key in self.indexed_metadata_keys
+            )
+            for item in filters.filters
+        )
+
+    def _ensure_metadata_index(self) -> None:
+        self._ensure_index(self._metadata_index_setup())
+
+    async def _aensure_metadata_index(self) -> None:
+        await self._aensure_index(self._metadata_index_setup())
 
     def _vector_index_setup(self) -> _IndexSetup:
         return _IndexSetup(
@@ -1042,14 +1094,30 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
             self._execute(statement, {"$rows": (list(batch), rows_type)})
         return [node.node_id for node in nodes]
 
+    @staticmethod
+    def _needs_fulltext_index(query: VectorStoreQuery) -> bool:
+        return (
+            query.mode in _TEXT_SEARCH_MODES
+            or query.mode == VectorStoreQueryMode.HYBRID
+        )
+
+    def _needs_vector_index(self, query: VectorStoreQuery) -> bool:
+        return query.mode == VectorStoreQueryMode.HYBRID or (
+            query.mode == VectorStoreQueryMode.DEFAULT
+            and self.index_enabled
+            and not query.node_ids
+            and not query.doc_ids
+            and not (query.filters and query.filters.filters)
+        )
+
     def query(self, query: VectorStoreQuery, **kwargs: Any) -> VectorStoreQueryResult:
         """Query the vector store."""
         statement, params = self._prepare_search(query)
-        if query.mode != VectorStoreQueryMode.DEFAULT:
+        if self._needs_metadata_index(query.filters):
+            self._ensure_metadata_index()
+        if self._needs_fulltext_index(query):
             self._ensure_fulltext_index()
-        if query.mode == VectorStoreQueryMode.HYBRID or (
-            query.mode == VectorStoreQueryMode.DEFAULT and self.index_enabled
-        ):
+        if self._needs_vector_index(query):
             self._ensure_vector_index()
 
         return _rows_to_result(
@@ -1066,18 +1134,12 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
         filters: Optional[MetadataFilters] = None,
         **delete_kwargs: Any,
     ) -> None:
-        """Delete nodes by id."""
-        self._reject_filters(filters)
-        if not node_ids:
+        """Delete nodes matching the supplied ids and metadata filters."""
+        query, params = self._node_selection(node_ids, filters, delete=True)
+        if not query:
             return
-        _, params = self._ids_params(node_ids)
-
-        query = self._delete_by_ids_query()
-        if filters is not None:
-            filter_query, filter_params = self._build_metadata_filters(filters)
-            query += f" AND ({filter_query})"
-            params.update(filter_params)
-
+        if self._needs_metadata_index(filters):
+            self._ensure_metadata_index()
         self._execute(query, params)
 
     def get_nodes(
@@ -1085,22 +1147,14 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
         node_ids: Optional[List[str]] = None,
         filters: Optional[MetadataFilters] = None,
     ) -> List[BaseNode]:
-        """Get nodes with their embeddings by id."""
-        self._reject_filters(filters)
-        if node_ids is None:
-            raise ValueError("node_ids must be provided")
-        if not node_ids:
+        """Get nodes matching the supplied ids and metadata filters."""
+        query, params = self._node_selection(node_ids, filters, delete=False)
+        if not query:
             return []
-        id_list, params = self._ids_params(node_ids)
-
-        query = self._get_by_ids_query()
-        if filters is not None:
-            filter_query, filter_params = self._build_metadata_filters(filters)
-            query += f" AND ({filter_query})"
-            params.update(filter_params)
-
+        if self._needs_metadata_index(filters):
+            self._ensure_metadata_index()
         rows = self._execute(query, params)
-        return _rows_to_nodes(rows, id_list)
+        return _rows_to_nodes(rows, node_ids)
 
     def clear(self) -> None:
         """Delete all nodes from the table."""
@@ -1141,11 +1195,11 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
     ) -> VectorStoreQueryResult:
         """Query the vector store asynchronously."""
         statement, params = self._prepare_search(query)
-        if query.mode != VectorStoreQueryMode.DEFAULT:
+        if self._needs_metadata_index(query.filters):
+            await self._aensure_metadata_index()
+        if self._needs_fulltext_index(query):
             await self._aensure_fulltext_index()
-        if query.mode == VectorStoreQueryMode.HYBRID or (
-            query.mode == VectorStoreQueryMode.DEFAULT and self.index_enabled
-        ):
+        if self._needs_vector_index(query):
             await self._aensure_vector_index()
 
         rows = await self._aexecute(statement, params)
@@ -1163,17 +1217,12 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
         filters: Optional[MetadataFilters] = None,
         **delete_kwargs: Any,
     ) -> None:
-        """Delete nodes by id asynchronously."""
-        self._reject_filters(filters)
-        if not node_ids:
+        """Delete nodes matching the supplied ids and metadata filters."""
+        query, params = self._node_selection(node_ids, filters, delete=True)
+        if not query:
             return
-        _, params = self._ids_params(node_ids)
-        query = self._delete_by_ids_query()
-        if filters is not None:
-            filter_query, filter_params = self._build_metadata_filters(filters)
-            query += f" AND ({filter_query})"
-            params.update(filter_params)
-
+        if self._needs_metadata_index(filters):
+            await self._aensure_metadata_index()
         await self._aexecute(query, params)
 
     async def aget_nodes(
@@ -1181,21 +1230,14 @@ WITH (tokenizer=standard, use_filter_lowercase=true);
         node_ids: Optional[List[str]] = None,
         filters: Optional[MetadataFilters] = None,
     ) -> List[BaseNode]:
-        """Get nodes with their embeddings by id asynchronously."""
-        self._reject_filters(filters)
-        if node_ids is None:
-            raise ValueError("node_ids must be provided")
-        if not node_ids:
+        """Get nodes matching the supplied ids and metadata filters."""
+        query, params = self._node_selection(node_ids, filters, delete=False)
+        if not query:
             return []
-        id_list, params = self._ids_params(node_ids)
-        query = self._get_by_ids_query()
-        if filters is not None:
-            filter_query, filter_params = self._build_metadata_filters(filters)
-            query += f" AND ({filter_query})"
-            params.update(filter_params)
-
+        if self._needs_metadata_index(filters):
+            await self._aensure_metadata_index()
         rows = await self._aexecute(query, params)
-        return _rows_to_nodes(rows, id_list)
+        return _rows_to_nodes(rows, node_ids)
 
     async def aclear(self) -> None:
         """Delete all nodes from the table asynchronously."""

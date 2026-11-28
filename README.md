@@ -35,6 +35,60 @@ vector_store = YDBVectorStore(
 )
 ```
 
+## Metadata filters
+
+Pass LlamaIndex `MetadataFilters` to the retriever. Any top-level metadata key
+can appear in a filter, including keys added after the table was created.
+
+```python
+from llama_index.core import VectorStoreIndex
+from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
+from llama_index.vector_stores.ydb import YDBVectorStore
+
+store = YDBVectorStore(
+    table_name="my_nodes",
+    indexed_metadata_keys={("lang", "Utf8"), ("year", "Int64")},
+)
+filters = MetadataFilters(filters=[
+    MetadataFilter(key="lang", value="ru"),
+    MetadataFilter(key="year", operator=FilterOperator.GTE, value=2024),
+])
+index = VectorStoreIndex.from_vector_store(store, embed_model=embed_model)
+results = index.as_retriever(filters=filters, similarity_top_k=5).retrieve("payment error")
+```
+
+`indexed_metadata_keys` is optional. Each pair specifies the type of filter
+values for a key (`Utf8`, `Int64`, or `Double`). For other keys the store infers
+the type from the filter value. The first filter on a configured key creates
+or reuses one YDB JSON index on the entire `metadata` column. It covers existing
+rows and new keys automatically. YDB can use it for eligible predicates, such
+as equality. Other predicates can require a table scan.
+[YDB JSON index selection](https://ydb.tech/docs/en/yql/reference/syntax/select/json_index?version=main)
+
+Filters support comparisons, `IN` and `NIN`, array membership (`CONTAINS`,
+`ANY`, `ALL`), substring matching, and `IS_EMPTY` (missing, null, or an empty
+array). Combine filters with `AND`, `OR`, or unary `NOT`. Keys are literal names,
+so a dot in a key is part of its name. Integer filter values must be between
+`-(2**53 - 1)` and `2**53 - 1` for exact JSON number comparisons.
+
+All search modes accept `VectorStoreQuery.node_ids` (node IDs) and
+`VectorStoreQuery.doc_ids` (source document IDs, stored in `ref_doc_id`).
+For example, `index.as_retriever(doc_ids=["report-2025"])` searches chunks
+from that document.
+An ID can match any entry in its list. When both lists and metadata filters are
+supplied, a result must satisfy all three restrictions. An empty or omitted
+ID list leaves that dimension unrestricted.
+
+In `DEFAULT` mode the store computes exact vector scores over the filtered rows,
+even with `index_enabled=True`. BM25 continues to use the fulltext index.
+Hybrid search applies ID and metadata filters after candidate fusion and may return
+fewer than `hybrid_top_k` nodes. Increase the branch candidate counts when a
+selective filter leaves too few matches.
+[YDB hybrid search](https://ydb.tech/docs/en/dev/hybrid-search?version=main)
+
+`get_nodes` and `delete_nodes` also accept `filters`, including in their async
+variants. Passing both `node_ids` and `filters` selects their intersection.
+
 ## Fulltext and hybrid search
 
 `text_search` and its alias `sparse` require a `fulltext_relevance` index on
@@ -87,9 +141,7 @@ Hybrid results are ordered by YDB and have `similarities=None`.
 Both modes are available through `query()` and `aquery()`.
 
 `DEFAULT` uses an exact vector scan by default. Set `index_enabled=True` to
-use the vector index for `DEFAULT` searches.
-Search queries currently reject metadata filters and nonempty `node_ids` or
-`doc_ids` restrictions.
+use the vector index for unfiltered searches.
 
 ### YDB server configuration
 
@@ -110,3 +162,10 @@ table_service_config:
 For fulltext-only search, enable `enable_fulltext_index_row_id`. The
 `enable_hybrid_search` setting is required for hybrid queries on this release
 candidate. The `trunk` build used for local testing enables both by default.
+
+For indexed metadata filters on 26.3.1.16 RC, enable
+`feature_flags.enable_json_index`, `feature_flags.enable_json_index_auto_select`,
+and `feature_flags.enable_fulltext_index_row_id`. These enable JSON index
+creation, optimizer selection, and indexing with the store's `Utf8` primary key.
+Filtering without an index only requires the YQL JSON functions.
+[YDB 26.3.1.16 RC feature flags](https://github.com/ydb-platform/ydb/blob/26.3.1.16-rc/ydb/core/protos/feature_flags.proto)

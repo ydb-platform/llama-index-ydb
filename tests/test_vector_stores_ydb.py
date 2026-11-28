@@ -197,6 +197,13 @@ def test_chunks():
         {"table_name": "bad-name"},
         {"table_name": "x`; DROP"},
         {"index_name": "bad name"},
+        {"metadata_index_name": "bad-name"},
+        {"indexed_metadata_keys": [("score", "Number")]},
+        {"indexed_metadata_keys": [("score", "Int64"), ("score", "Utf8")]},
+        {
+            "indexed_metadata_keys": [("year", "Int64")],
+            "index_name": "llamaindex_metadata_index",
+        },
         {"embed_dim": 0},
         {"embed_dim": True},
         {"batch_size": 0},
@@ -349,12 +356,12 @@ def test_ddl_queries_contain_configuration():
 def test_ids_params_are_parameters_not_interpolated():
     store = _offline_store()
     nasty = "a'; DROP TABLE x; --"
-    id_list, params = store._ids_params([nasty, 5])
-    assert id_list == [nasty, "5"]
-    assert set(params) == {"$ids"}
-    assert params["$ids"][0] == id_list
-    assert nasty not in store._get_by_ids_query()
-    assert nasty not in store._delete_by_ids_query()
+    for delete in (False, True):
+        statement, bound = store._node_selection([nasty, 5], None, delete=delete)
+        assert nasty not in statement
+        assert set(bound) == {"$node_ids"}
+        assert bound["$node_ids"][0] == [nasty, "5"]
+        assert str(bound["$node_ids"][1]) == "List<Utf8>"
 
 
 def test_prepare_add_batches():
@@ -489,32 +496,45 @@ async def test_hybrid_search_requires_both_indexes_enabled(
     assert store._aconnection is None
 
 
-# Not implemented yet: these tests document the current behavior. When filters /
-# node_ids / doc_ids are implemented, replace them with real tests.
-def test_prepare_search_filters_not_supported_yet():
-    q = VectorStoreQuery(
-        query_embedding=[1.0, 0.0, 0.0],
-        filters=MetadataFilters(filters=[MetadataFilter(key="a", value=1)]),
-    )
-    with pytest.raises(NotImplementedError):
-        _offline_store()._prepare_search(q)
+def test_filter_values_are_bound_and_keys_are_literal_paths():
+    filters = MetadataFilters(filters=[MetadataFilter(key='a."b', value="it's text")])
+    q = VectorStoreQuery(query_embedding=[1.0, 0.0, 0.0], filters=filters)
+    stmt, params = _offline_store(index_enabled=True)._prepare_search(q)
+    assert "JSON_EXISTS" in stmt
+    assert " VIEW " not in stmt
+    assert "it's text" not in stmt
+    assert params["$mf0"] == ("it's text", ydb_base.ydb.PrimitiveType.Utf8)
 
 
-@pytest.mark.parametrize("field", ["node_ids", "doc_ids"])
-def test_prepare_search_id_restrictions_not_supported_yet(field):
-    q = VectorStoreQuery(query_embedding=[1.0, 0.0, 0.0], **{field: ["x"]})
-    with pytest.raises(NotImplementedError):
-        _offline_store()._prepare_search(q)
+@pytest.mark.parametrize(
+    ("field", "column"), [("node_ids", "node_id"), ("doc_ids", "ref_doc_id")]
+)
+def test_prepare_search_binds_id_lists(field, column):
+    ids = ["id'1", "id2"]
+    store = _offline_store(index_enabled=True)
+    q = VectorStoreQuery(query_embedding=[1.0, 0.0, 0.0], **{field: ids})
+    stmt, params = store._prepare_search(q)
+    assert f"WHERE `{column}` IN ${field}" in stmt
+    assert ids[0] not in stmt
+    values, kind = params[f"${field}"]
+    assert values == ids
+    assert str(kind) == "List<Utf8>"
+    assert " VIEW " not in stmt
+    assert not store._needs_vector_index(q)
 
 
-def test_get_nodes_and_delete_nodes_reject_filters_before_connecting():
-    store = _offline_store()
-    filters = MetadataFilters(filters=[MetadataFilter(key="a", value=1)])
-    with pytest.raises(NotImplementedError):
+def test_filter_validation_before_connecting():
+    store = _offline_store(indexed_metadata_keys={("count", "Int64")})
+    filters = MetadataFilters(filters=[MetadataFilter(key="count", value="one")])
+    with pytest.raises(ValueError, match="Int64"):
         store.get_nodes(node_ids=["a"], filters=filters)
-    with pytest.raises(NotImplementedError):
-        store.delete_nodes(node_ids=["a"], filters=filters)
-    assert store.client is None  # nothing tried to connect
+    with pytest.raises(ValueError, match="Int64"):
+        store.delete_nodes(filters=filters)
+    large_int = MetadataFilters(filters=[MetadataFilter(key="count", value=2**53 + 1)])
+    with pytest.raises(ValueError, match="exact JSON number"):
+        store.get_nodes(filters=large_int)
+    store.delete_nodes(filters=MetadataFilters(filters=[]))
+    assert store.client is None
 
 
 def test_get_nodes_requires_ids_before_connecting():
@@ -541,6 +561,7 @@ def test_to_dict_from_dict_roundtrip():
         embed_dim=8,
         index_enabled=True,
         index_name="idx_ser",
+        indexed_metadata_keys={("source", "Utf8")},
         index_tree_search_top_size=3,
         strategy=YDBSearchStrategy.COSINE_DISTANCE,
         fulltext_index_enabled=True,
@@ -1418,3 +1439,133 @@ def test_vector_store_index_end_to_end(make_store):
         embed_model=embed_model,
     )
     assert len(reopened.as_retriever(similarity_top_k=5).retrieve("anything")) == 2
+
+
+@pytest.mark.asyncio
+async def test_search_restrictions_on_nodes_and_source_documents(make_store):
+    store = make_store(
+        index_enabled=True, fulltext_index_enabled=True, hybrid_search_enabled=True
+    )
+    nodes = _axis_nodes()
+    for node, doc, lang in zip(
+        nodes, ["doc'a", "doc'a", "doc-b", None], ["en", "ru", "en", "en"]
+    ):
+        node.text = "payment"
+        node.metadata = {"lang": lang}
+        if doc is not None:
+            node.relationships[NodeRelationship.SOURCE] = RelatedNodeInfo(node_id=doc)
+    store.add(nodes)
+    english = MetadataFilters(filters=[MetadataFilter(key="lang", value="en")])
+    async with _aclosing(store):
+        for mode in ("default", "text_search", "sparse", "hybrid"):
+            for restrictions, expected in [
+                ({"node_ids": ["y", "-x", "missing"]}, {"y", "-x"}),
+                ({"doc_ids": ["doc'a"]}, {"x", "xy"}),
+                (
+                    {
+                        "node_ids": ["x", "xy", "-x"],
+                        "doc_ids": ["doc'a", "doc-b"],
+                        "filters": english,
+                    },
+                    {"x"},
+                ),
+                ({"node_ids": ["y"], "doc_ids": ["doc'a"]}, set()),
+            ]:
+                query = VectorStoreQuery(
+                    mode=mode,
+                    query_str="payment",
+                    query_embedding=[1.0, 0.0, 0.0],
+                    similarity_top_k=4,
+                    **restrictions,
+                )
+                assert set(store.query(query).ids) == expected
+                assert set((await store.aquery(query)).ids) == expected
+        index = VectorStoreIndex.from_vector_store(
+            store, embed_model=MockEmbedding(embed_dim=3)
+        )
+        retriever = index.as_retriever(doc_ids=["doc-b"], similarity_top_k=1)
+        assert [hit.node.node_id for hit in retriever.retrieve("payment")] == ["y"]
+
+
+@pytest.mark.asyncio
+async def test_metadata_filters_index_backfill_and_updates(make_store):
+    nodes = _axis_nodes()
+    nodes[0].metadata = {"lang": "en", "tags": ["a", "b"], "rank": 1}
+    nodes[1].metadata = {"lang": "ru", "tags": ["b"], "rank": 2}
+    nodes[2].metadata = {
+        'a."b': "it's text",
+        "tags": [],
+        "rank": "2",
+        "label": "Пример",
+    }
+    nodes[3].metadata = {"label": None}
+    original = make_store()
+    original.add(nodes)
+    store = make_store(
+        table_name=original.table_name,
+        indexed_metadata_keys={("lang", "Utf8"), ("rank", "Int64")},
+        index_enabled=True,
+        fulltext_index_enabled=True,
+        hybrid_search_enabled=True,
+    )
+
+    def filters(key, value=None, op="=="):
+        return MetadataFilters(
+            filters=[MetadataFilter(key=key, value=value, operator=op)]
+        )
+
+    unindexed = filters('a."b', "it's text")
+    assert [n.node_id for n in store.get_nodes(filters=unindexed)] == ["y"]
+    assert store.metadata_index_name not in store._ready_indexes
+    async with _aclosing(store):
+        russian = filters("lang", "ru")
+        for mode in ("default", "text_search", "sparse", "hybrid"):
+            q = VectorStoreQuery(
+                mode=mode,
+                query_str="between",
+                query_embedding=[1.0, 0.0, 0.0],
+                similarity_top_k=4,
+                filters=russian,
+            )
+            assert (await store.aquery(q)).ids == ["xy"]
+            assert store.query(q).ids == ["xy"]
+        assert store.metadata_index_name in store._ready_indexes
+        reopened = make_store(
+            table_name=store.table_name, indexed_metadata_keys=[("lang", "Utf8")]
+        )
+        assert [n.node_id for n in reopened.get_nodes(filters=russian)] == ["xy"]
+        index = VectorStoreIndex.from_vector_store(
+            store, embed_model=MockEmbedding(embed_dim=3)
+        )
+        retriever = index.as_retriever(filters=russian, similarity_top_k=1)
+        assert [hit.node.node_id for hit in retriever.retrieve("between")] == ["xy"]
+        for predicate, expected in [
+            (filters('a."b', "it's text"), {"y"}),
+            (filters("tags", ["a", "b"], "all"), {"x"}),
+            (filters("tags", ["b"], "any"), {"x", "xy"}),
+            (filters("tags", "b", "contains"), {"x", "xy"}),
+            (filters("tags", None, "is_empty"), {"y", "-x"}),
+            (filters("rank", 1, ">"), {"xy"}),
+            (filters("rank", [2], "in"), {"xy"}),
+            (filters("lang", ["en"], "nin"), {"xy"}),
+            (filters("lang", "R", "text_match_insensitive"), {"xy"}),
+            (filters("label", "РИМ", "text_match_insensitive"), {"y"}),
+            (filters("label", None, "is_empty"), {"x", "xy", "-x"}),
+            (filters("tags", [], "all"), {"x", "xy", "y"}),
+            (MetadataFilters(filters=[russian], condition="not"), {"x", "y", "-x"}),
+            (MetadataFilters(filters=[russian, filters("rank", 1, ">")]), {"xy"}),
+            (
+                MetadataFilters(
+                    filters=[russian, filters("tags", "a", "contains")], condition="or"
+                ),
+                {"x", "xy"},
+            ),
+        ]:
+            assert {n.node_id for n in store.get_nodes(filters=predicate)} == expected
+        assert await store.aget_nodes(["y", "x"], filters=russian) == []
+        nodes[0].metadata["lang"] = "ru"
+        await store.async_add([nodes[0]])
+        assert [n.node_id for n in store.get_nodes(["xy", "x"], russian)] == ["xy", "x"]
+        await store.adelete_nodes(["x", "y"], russian)
+        store.delete_nodes(filters=russian)
+        assert set(_ids(store)) == {"y", "-x"}
