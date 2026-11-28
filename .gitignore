@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Environments and local configuration
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+!.env.*.example
+.python-version
+
+# Build output
+build/
+dist/
+
+# Editors and notebooks
+.DS_Store
+.idea/
+.vscode/
+.ipynb_checkpoints/

@@ -10,7 +10,27 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["llama-index-core>=0.13.0,<0.15"]
+dependencies = [
+    "llama-index-core>=0.13.0,<0.15",
+    "ydb>=3.34.0",
+    "ydb-dbapi>=0.1.24",
+]
+
+[dependency-groups]
+dev = [
+    "black==26.5.1",
+    "pytest",
+    "pytest-asyncio",
+    "ruff==0.11.11",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["llama_index"]
+
+[tool.black]
+target-version = ["py310"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
