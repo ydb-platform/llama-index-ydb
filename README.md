@@ -2,6 +2,9 @@
 
 Use [YDB](https://ydb.tech) as a vector store for LlamaIndex.
 
+The [YDB documentation search demo](examples/ydb-docs-demo/README.md) compares
+vector search, BM25, and HybridRank on the same query in a local web app.
+
 ## Install from this repository
 
 ```bash

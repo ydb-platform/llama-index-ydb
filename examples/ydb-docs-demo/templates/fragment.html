@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block content %}
+<p><a href="/">← К поиску</a></p>
+<h1>{{ node.metadata.heading }}</h1><p class="path">{{ node.node_id }}</p>
+<p><a href="{{ node.metadata.url }}">{{ node.metadata.title }} ↗</a></p>
+<pre class="body-text">{{ node.text.split('\n\n',1)[-1] }}</pre>
+{% endblock %}

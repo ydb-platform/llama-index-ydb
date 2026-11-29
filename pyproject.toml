@@ -27,6 +27,12 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["llama_index"]
 
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/examples/ydb-docs-demo/.model",
+    "/examples/ydb-docs-demo/ydb-docs-ru",
+]
+
 [tool.black]
 target-version = ["py310"]
 

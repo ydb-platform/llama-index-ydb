@@ -1,0 +1,5 @@
+.venv/
+.model/
+/ydb-docs-ru/
+__pycache__/
+.ruff_cache/

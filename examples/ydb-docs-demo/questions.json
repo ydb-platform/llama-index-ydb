@@ -1,0 +1,18 @@
+[
+  {"query":"KMeansTreeSearchTopSize", "pages":["yql/reference/syntax/select/vector_index.md","dev/vector-indexes.md"]},
+  {"query":"Как ограничить область поиска ближайших соседей одной категорией?", "pages":["dev/vector-indexes.md","yql/reference/syntax/select/vector_index.md"]},
+  {"query":"Как повысить полноту приближённого поиска при помощи перекрывающихся кластеров?", "pages":["dev/vector-indexes.md","dev/vector-indexes-kmeans-tree-type.md"]},
+  {"query":"vector_kmeans_tree levels clusters", "pages":["dev/vector-indexes-kmeans-tree-type.md","yql/reference/syntax/create_table/vector_index.md"]},
+  {"query":"Как объединить результаты по ключевым словам с поиском по смыслу?", "pages":["dev/hybrid-search.md","concepts/query_execution/hybrid_search.md","yql/reference/syntax/select/hybrid_search.md"]},
+  {"query":"HybridRank AS Weights", "pages":["yql/reference/syntax/select/hybrid_search.md","dev/hybrid-search.md"]},
+  {"query":"Как ограничить число кандидатов каждой ветки гибридного поиска?", "pages":["yql/reference/syntax/select/hybrid_search.md","dev/hybrid-search.md"]},
+  {"query":"Чем полнотекстовый индекс с релевантностью отличается от простого?", "pages":["dev/fulltext-indexes.md","yql/reference/syntax/create_table/fulltext_index.md"]},
+  {"query":"FulltextScore BM25", "pages":["dev/fulltext-indexes.md","yql/reference/builtins/fulltext.md","yql/reference/syntax/select/fulltext_index.md"]},
+  {"query":"Как запустить нагрузочный тест векторного индекса через YDB CLI?", "pages":["reference/ydb-cli/workload-vector.md"]},
+  {"query":"Как измерить производительность полнотекстового поиска из командной строки?", "pages":["reference/ydb-cli/workload-fulltext.md"]},
+  {"query":"JSON_EXISTS PASSING", "pages":["recipes/json-search/json-index-parameters.md","dev/json-indexes.md"]},
+  {"query":"Как найти документы, где поле JSON содержит непустой массив?", "pages":["recipes/json-search/json-index-typecheck.md"]},
+  {"query":"Как индексировать товары и искать по атрибутам каталога?", "pages":["recipes/json-search/json-index-catalog.md"]},
+  {"query":"Как создать вторичный индекс на существующей таблице?", "pages":["dev/secondary-indexes.md","reference/ydb-cli/commands/secondary_index.md","yql/reference/syntax/create_table/secondary_index.md"]},
+  {"query":"Как проверить на небольшом датасете поиск по векторам с индексом и без него?", "pages":["recipes/vector-search/vector-index-quickstart.md","recipes/vector-search/vector-index-with-prepared-dataset.md"]}
+]
