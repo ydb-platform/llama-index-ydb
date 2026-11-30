@@ -1,0 +1,13 @@
+services:
+  ydb:
+    image: ydbplatform/local-ydb:trunk@sha256:e003dda1fd6f5c1d763dca9a0c5cefbcbab088590eeed25e06d6c91f5ea789eb
+    hostname: localhost
+    ports:
+      - "127.0.0.1:2136:2136"
+    environment:
+      YDB_USE_IN_MEMORY_PDISKS: "true"
+    command:
+      - --enable-feature-flag
+      - enable_fulltext_index_row_id
+      - --enable-feature-flag
+      - enable_rebuild_index
