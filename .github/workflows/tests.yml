@@ -1,0 +1,56 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      YDB_HOST: localhost
+      YDB_PORT: "2136"
+      YDB_DATABASE: /local
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - name: Check package import
+        if: hashFiles('uv.lock') == ''
+        run: uv run --no-project --with . python -I -c 'from llama_index.vector_stores.ydb import YDBVectorStore'
+      - name: Install locked dependencies
+        if: hashFiles('uv.lock') != ''
+        run: uv sync --locked
+      - name: Start YDB
+        if: hashFiles('uv.lock') != ''
+        run: docker compose up --wait --wait-timeout 120
+      - name: Run pytest
+        if: hashFiles('uv.lock') != ''
+        run: |
+          uv run --no-sync python - <<'PY'
+          import os
+          import ydb_dbapi
+
+          connection = ydb_dbapi.connect(
+              host=os.environ["YDB_HOST"],
+              port=int(os.environ["YDB_PORT"]),
+              database=os.environ["YDB_DATABASE"],
+              protocol="grpc",
+          )
+          connection.close()
+          PY
+          uv run --no-sync pytest -ra
+      - name: Show YDB logs on failure
+        if: failure() && hashFiles('uv.lock') != ''
+        run: docker compose logs --tail 100 ydb
+      - name: Stop YDB
+        if: always() && hashFiles('uv.lock') != ''
+        run: docker compose down --volumes
