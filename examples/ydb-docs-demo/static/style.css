@@ -1,0 +1,39 @@
+:root {font-family:"Inter", system-ui, sans-serif; color:#192f35; background:#f6f7f3; color-scheme:light}
+* {box-sizing:border-box}
+body {margin:0}
+.shell {max-width:1392px; margin:auto; padding:0 clamp(18px,4vw,64px)}
+header {background:#153b3c; padding:20px 0}
+.brand a {font-weight:650;color:#fff;text-decoration:none}
+.brand span {color:#98beb5;margin:0 .35rem}
+main {padding-bottom:3rem!important}
+h1 {font-size:clamp(2rem,5vw,4rem); line-height:1.12;letter-spacing:-.045em;margin:1em 0 .55em}
+form {background:#fff;border:1px solid #cdd9d3;border-radius:14px;padding:clamp(16px,2.4vw,30px)}
+label, .label {font-size:.87rem;font-weight:600;display:block}
+input,select,button {font:inherit;border-radius:6px}
+input,select {border:1px solid #acbdb7;padding:10px;background:white;color:inherit;width:100%;min-width:0}
+input:focus,select:focus {outline:2px solid #258379;outline-offset:1px}
+.searchbar {display:flex;gap:12px;margin:7px 0 18px}
+.searchbar input {font-size:1.1rem;padding:14px}
+button {background:#166455;color:white;border:none;font-weight:650;padding:0 28px;cursor:pointer}
+summary {width:fit-content;cursor:pointer;color:#236557}
+.controls {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px;margin:18px 0}
+.controls input,.controls select {display:block;margin-top:6px;font-weight:400}
+.check {display:flex;gap:9px;align-items:center;font-weight:400}
+.check input {width:auto}
+a {color:#155e53;text-underline-offset:3px}
+.examples {font-weight:650;margin-top:2rem}
+.chips {display:flex;flex-wrap:wrap;gap:10px}
+.chips a {background:#e6efe8;padding:9px 13px;border-radius:6px;text-decoration:none}
+.results {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;margin-top:32px}
+.column-title {display:flex;justify-content:space-between;align-items:center;border-top:3px solid #317568;padding-top:12px}
+h2 {margin:0;font-size:1.45rem}
+.rank,.path,.mode,.column-title span {font-size:.82rem;color:#47615d}
+.mode {margin:4px 0 16px}
+article {padding:17px;background:white;border:1px solid #d5ded8;border-radius:9px;margin:10px 0;overflow-wrap:anywhere}
+article h3 {margin:8px 0;line-height:1.28;font-size:1.08rem}
+.excerpt {font-size:.93rem;line-height:1.5}
+.path {font-family:monospace;overflow-wrap:anywhere}
+.source {font-size:.83rem}
+.body-text {background:white;padding:20px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:10px}
+[role=alert] {color:#943534}
+@media(max-width:760px){.results,.controls {grid-template-columns:1fr}.searchbar{gap:6px}button{padding:0 16px}}

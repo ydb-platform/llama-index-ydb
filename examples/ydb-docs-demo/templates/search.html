@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Поиск по документации</h1>
+<form method="get" action="/">
+  <label class="label" for="q">Запрос</label>
+  <div class="searchbar"><input id="q" type="search" name="q" required maxlength="1000" value="{{ q }}" placeholder="Как повысить полноту векторного поиска?" autofocus><button type="submit">Найти</button></div>
+  <details {% if section or document or raw_ids or exact or k != 3 or weight != 50 or candidates != 20 %}open{% endif %}><summary>Фильтры и параметры поиска</summary>
+  <div class="controls">
+    <label>Раздел<select name="section"><option value="">Все разделы</option>{% for item in groups %}<option value="{{ item }}" {% if section == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></label>
+    <label>Исходная страница<input name="document" list="paths" value="{{ document }}" placeholder="Все страницы"></label>
+    <label>ID фрагментов через запятую<input name="nodes" value="{{ raw_ids }}" placeholder="dev/vector-indexes.md#1"></label>
+    <label>Результатов в колонке<input type="number" name="k" min="1" max="10" value="{{ k }}"></label>
+    <label>Кандидатов на ветку HybridRank<input type="number" name="candidates" min="1" max="200" value="{{ candidates }}"></label>
+    <label>Вес вектора в HybridRank, %<input type="number" name="weight" min="0" max="100" value="{{ weight }}"></label>
+  </div>
+  <label class="check"><input type="checkbox" name="exact" value="1" {% if exact %}checked{% endif %}>Точный поиск в векторной колонке</label>
+  <datalist id="paths">{% for p in page_paths %}<option value="{{ p }}"></option>{% endfor %}</datalist>
+  </details>
+</form>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if results is none and not error %}
+<p class="examples">Попробуйте запрос</p>
+<div class="chips">{% for example in ["KMeansTreeSearchTopSize", "Как найти документы с похожим смыслом?", "Как объединить BM25 и векторный поиск?"] %}<a href="{{ url_for('search', q=example) }}">{{ example }}</a>{% endfor %}</div>
+{% elif results %}
+<div class="results">
+  {% for label, hits in results %}<section>
+  <div class="column-title"><h2>{{ label }}</h2><span>{{ hits|length }}</span></div>
+  {% if label == 'Векторный' %}<p class="mode">{{ 'Точное сравнение' if exact or section or document or node_ids else 'Приближённый поиск · ANN' }}</p>
+  {% elif label == 'BM25' %}<p class="mode">Совпадения по тексту</p>{% else %}<p class="mode">Объединение рангов · RRF</p>{% endif %}
+  {% for hit in hits %}<article><div class="rank">#{{ loop.index }}{% if hit.score is not none %} <span>· {{ '%.3f'|format(hit.score) }}</span>{% endif %}</div>
+  <h3><a href="{{ url_for('fragment',id=hit.node.node_id) }}">{{ hit.node.metadata.heading }}</a></h3>
+  <p class="path">{{ hit.node.ref_doc_id }}</p><p class="excerpt">{{ hit.node.text.split('\n\n',1)[-1]|truncate(215) }}</p>
+  <a class="source" href="{{ hit.node.metadata.url }}">Источник ↗</a></article>{% else %}<p>Нет совпадений.</p>{% endfor %}
+  </section>{% endfor %}
+</div>{% endif %}
+{% endblock %}
