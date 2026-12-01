@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "flask>=3,<4",
-    "llama-index-vector-stores-ydb",
+    "llama-index-ydb",
     "numpy>=1.26,<3",
     "onnxruntime>=1.20,<2",
     "tokenizers>=0.20,<1",
@@ -13,4 +13,4 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-llama-index-vector-stores-ydb = { path = "../..", editable = true }
+llama-index-ydb = { path = "../..", editable = true }
