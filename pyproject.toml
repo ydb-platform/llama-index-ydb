@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "llama-index-vector-stores-ydb"
+name = "llama-index-ydb"
 version = "0.1.0"
 description = "YDB vector store integration for LlamaIndex"
 readme = "README.md"
