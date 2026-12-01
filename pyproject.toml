@@ -12,7 +12,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "llama-index-core>=0.13.0,<0.15",
-    "ydb>=3.34.0",
+    "ydb>=3.34.0,<4",
     "ydb-dbapi>=0.1.24",
 ]
 

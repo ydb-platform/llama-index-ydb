@@ -14,6 +14,8 @@ from llama_index.core.vector_stores.types import (
 )
 
 _SCALAR_TYPES = {str: "Utf8", int: "Int64", float: "Double"}
+# node_to_metadata_dict replaces these top-level keys after serializing the node.
+_NODE_FIELDS = {"doc_id", "document_id", "ref_doc_id", "_node_content", "_node_type"}
 _COMPARISONS = {
     FilterOperator.EQ: "==",
     FilterOperator.NE: "!=",
@@ -118,13 +120,18 @@ class NodePredicate:
         return name
 
     def _leaf(self, item: MetadataFilter, key_types: dict[str, str]) -> str:
-        path = "strict $." + _literal(item.key)
+        document = "`metadata`"
+        root = "strict $."
+        if item.key in _NODE_FIELDS:
+            document = "CAST(JSON_VALUE(`metadata`, 'strict $._node_content' RETURNING Utf8) AS Json)"
+            root = "strict $.metadata."
+        path = root + _literal(item.key)
         kind = key_types.get(item.key)
         op, value = item.operator, item.value
 
         def exists(suffix: str, binding: str = "") -> str:
             args = f" PASSING {binding} AS needle" if binding else ""
-            return f"JSON_EXISTS(`metadata`, {_literal(path + suffix)}{args} FALSE ON ERROR)"
+            return f"JSON_EXISTS({document}, {_literal(path + suffix)}{args} FALSE ON ERROR)"
 
         def compare(operator: str, operand: Any, *, array: bool = False) -> str:
             prefix = "[*]" if array else ""
@@ -161,7 +168,7 @@ class NodePredicate:
             if not isinstance(value, str) or kind not in (None, "Utf8"):
                 raise ValueError("Text matching requires a string key and value")
             string_path = _literal(path + ' ? (@.type() == "string")')
-            expr = f"JSON_VALUE(`metadata`, {string_path} RETURNING Utf8)"
+            expr = f"JSON_VALUE({document}, {string_path} RETURNING Utf8)"
             needle = self._bind(item.key, value, "Utf8")
             if op == FilterOperator.TEXT_MATCH_INSENSITIVE:
                 expr, needle = (

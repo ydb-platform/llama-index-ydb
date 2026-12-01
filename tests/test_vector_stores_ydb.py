@@ -2,9 +2,9 @@
 Tests for YDBVectorStore.
 
 Part 1 (unit): no database needed.
-Part 2 (integration): need a local YDB, see README.md. If YDB is unreachable the
-integration tests are skipped. Connection can be overridden with the environment
-variables YDB_HOST, YDB_PORT, YDB_DATABASE.
+Part 2 (integration): see the repository README for local YDB setup. If YDB is
+unreachable, the integration tests are skipped. Override the connection with
+the environment variables YDB_HOST, YDB_PORT, YDB_DATABASE.
 """
 
 import asyncio
@@ -1485,6 +1485,46 @@ async def test_search_restrictions_on_nodes_and_source_documents(make_store):
         )
         retriever = index.as_retriever(doc_ids=["doc-b"], similarity_top_k=1)
         assert [hit.node.node_id for hit in retriever.retrieve("payment")] == ["y"]
+
+
+def test_filters_use_user_metadata_when_keys_collide_with_node_fields(make_store):
+    store = make_store()
+    node, missing = _axis_nodes()[:2]
+    node.relationships[NodeRelationship.SOURCE] = RelatedNodeInfo(node_id="source-yes")
+    node.metadata = {
+        "doc_id": "business-42",
+        "ref_doc_id": "user-ref",
+        "document_id": 42,
+        "_node_type": "user-type",
+        "_node_content": ["user-content"],
+    }
+    store.add([node, missing])
+
+    def filters(key, value=None, operator="=="):
+        return MetadataFilters(
+            filters=[MetadataFilter(key=key, value=value, operator=operator)]
+        )
+
+    for predicate in (
+        filters("doc_id", "business-42"),
+        filters("ref_doc_id", "USER-REF", "text_match_insensitive"),
+        filters("document_id", 40, ">"),
+        filters("_node_type", "user-type"),
+        filters("_node_content", "user-content", "contains"),
+    ):
+        [found] = store.get_nodes(filters=predicate)
+        assert found.node_id == node.node_id
+        assert found.metadata == node.metadata
+    empty = filters("doc_id", operator="is_empty")
+    assert [n.node_id for n in store.get_nodes(filters=empty)] == [missing.node_id]
+
+    store.delete_nodes(filters=filters("doc_id", "source-yes"))
+    query = _q([1.0, 0.0, 0.0])
+    query.doc_ids = ["source-yes"]
+    query.filters = filters("doc_id", "business-42")
+    assert store.query(query).ids == [node.node_id]
+    store.delete_nodes(filters=query.filters)
+    assert _ids(store) == [missing.node_id]
 
 
 @pytest.mark.asyncio

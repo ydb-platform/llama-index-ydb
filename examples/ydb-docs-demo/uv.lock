@@ -617,7 +617,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "llama-index-core", specifier = ">=0.13.0,<0.15" },
-    { name = "ydb", specifier = ">=3.34.0" },
+    { name = "ydb", specifier = ">=3.34.0,<4" },
     { name = "ydb-dbapi", specifier = ">=0.1.24" },
 ]
 

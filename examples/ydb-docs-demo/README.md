@@ -26,7 +26,7 @@ uv run python demo.py serve
 `localhost:2136`. При необходимости задайте `YDB_HOST`, `YDB_PORT` и
 `YDB_DATABASE`. Нужен сервер с поддержкой полнотекстового индекса и JSON-индекса
 на таблице с ключом Utf8, а также HybridRank.
-[Запуск контейнера](../../tests/README.md) ·
+[Запуск контейнера](../../README.md#development) ·
 [Настройки сервера](../../README.md#ydb-server-configuration)
 
 По умолчанию `ingest` скачивает и индексирует все 805 статей из оглавления

@@ -13,16 +13,18 @@ pip install .
 
 ## Development
 
-Run these commands from the repository root.
+Run the integration tests against the local YDB instance defined in the
+repository's Docker Compose file. From the repository root, run
 
 ```bash
 uv sync --locked
+docker compose up --wait --wait-timeout 120
 uv run --locked pytest
-uv build
+docker compose down
 ```
 
-Unit tests run without a database. See the [integration test setup](tests/README.md)
-to run the tests against a local YDB instance.
+Unit tests also run without YDB. When the database is unreachable, pytest skips
+the integration tests. To build the package, run `uv build`.
 
 ## Usage
 
@@ -77,7 +79,10 @@ so a dot in a key is part of its name. Integer filter values must be between
 All search modes accept `VectorStoreQuery.node_ids` (node IDs) and
 `VectorStoreQuery.doc_ids` (source document IDs, stored in `ref_doc_id`).
 For example, `index.as_retriever(doc_ids=["report-2025"])` searches chunks
-from that document.
+from that document. A `MetadataFilter` on `doc_id`, `document_id`, or
+`ref_doc_id` compares the value in `node.metadata`. For these keys, as well
+as `_node_content` and `_node_type`, the store reads the original value
+from the serialized node, so the JSON index cannot accelerate that comparison.
 An ID can match any entry in its list. When both lists and metadata filters are
 supplied, a result must satisfy all three restrictions. An empty or omitted
 ID list leaves that dimension unrestricted.
