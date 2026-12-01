@@ -1,7 +1,7 @@
 # LlamaIndex integration for YDB
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](pyproject.toml)
-[![PyPI release planned](https://img.shields.io/badge/PyPI-coming%20soon-blue?logo=pypi)](https://pypi.org/project/llama-index-vector-stores-ydb/)
+[![PyPI](https://img.shields.io/pypi/v/llama-index-ydb?label=PyPI&logo=pypi)](https://pypi.org/project/llama-index-ydb/)
 [![Tests](https://github.com/ydb-platform/llama-index-ydb/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/ydb-platform/llama-index-ydb/actions/workflows/tests.yml)
 [![Lint and type checking](https://github.com/ydb-platform/llama-index-ydb/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/ydb-platform/llama-index-ydb/actions/workflows/lint.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue)](LICENSE)
