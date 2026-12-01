@@ -24,7 +24,8 @@ docker compose down
 ```
 
 Unit tests also run without YDB. When the database is unreachable, pytest skips
-the integration tests. To build the package, run `uv build`.
+the integration tests. Run `uv run --locked mypy` to check the package's type
+annotations and `uv build` to build the package.
 
 ## Usage
 
