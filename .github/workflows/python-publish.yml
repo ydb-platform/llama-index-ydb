@@ -41,11 +41,6 @@ jobs:
           VERSION_CHANGE: ${{ inputs.version-change }}
           WITH_BETA: ${{ inputs.beta }}
         run: |
-          if [[ "$(uv version)" != "llama-index-ydb "* ]]; then
-            echo "::error::Set the package name to llama-index-ydb before publishing."
-            exit 1
-          fi
-
           NOTES="$RUNNER_TEMP/release-notes.md"
           sed '/^## /,$d' CHANGELOG.md > "$NOTES"
           if ! grep -q '[^[:space:]]' "$NOTES"; then
