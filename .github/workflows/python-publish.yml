@@ -1,0 +1,120 @@
+name: Publish package release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version-change:
+        description: Version part
+        required: true
+        type: choice
+        default: patch
+        options:
+          - minor
+          - patch
+      beta:
+        description: Is beta version
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.YDB_PLATFORM_BOT_TOKEN_REPO }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+
+      - name: Prepare release
+        id: prepare
+        env:
+          VERSION_CHANGE: ${{ inputs.version-change }}
+          WITH_BETA: ${{ inputs.beta }}
+        run: |
+          if [[ "$(uv version)" != "llama-index-ydb "* ]]; then
+            echo "::error::Set the package name to llama-index-ydb before publishing."
+            exit 1
+          fi
+
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          sed '/^## /,$d' CHANGELOG.md > "$NOTES"
+          if ! grep -q '[^[:space:]]' "$NOTES"; then
+            echo "::error::Add release notes above the first version heading in CHANGELOG.md."
+            exit 1
+          fi
+
+          TAG=$(uv run --no-project --with packaging python .github/scripts/increment_version.py \
+            "$(uv version --short)" --inc-type "$VERSION_CHANGE" --beta "$WITH_BETA")
+          uv version --no-sync "$TAG"
+          uv lock --project examples/ydb-docs-demo
+
+          LAST_TAG=$(awk '/^## .* ##$/ {print $2; exit}' CHANGELOG.md)
+          CHANGELOG="$RUNNER_TEMP/changelog.md"
+          printf '## %s ##\n\n' "$TAG" > "$CHANGELOG"
+          cat CHANGELOG.md >> "$CHANGELOG"
+          mv "$CHANGELOG" CHANGELOG.md
+
+          if [[ -n "$LAST_TAG" ]]; then
+            printf '\nFull Changelog: [%s...%s](%s/%s/compare/%s...%s)\n' \
+              "$LAST_TAG" "$TAG" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$LAST_TAG" "$TAG" >> "$NOTES"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          printf '## Release %s\n\n' "$TAG" >> "$GITHUB_STEP_SUMMARY"
+          cat "$NOTES" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build package
+        run: uv build
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v7
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.YDB_PLATFORM_BOT_TOKEN_REPO }}
+          TAG: ${{ steps.prepare.outputs.tag }}
+          WITH_BETA: ${{ inputs.beta }}
+        run: |
+          git config user.email "robot@umbrella"
+          git config user.name "robot"
+          git add -- pyproject.toml uv.lock examples/ydb-docs-demo/uv.lock CHANGELOG.md
+          git commit -m "Release: $TAG"
+          git tag "$TAG"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
+
+          release_args=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md")
+          if [[ "$WITH_BETA" == true ]]; then
+            release_args+=(--prerelease)
+          fi
+          gh release create "$TAG" "${release_args[@]}"
+
+  publish:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/llama-index-ydb/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
