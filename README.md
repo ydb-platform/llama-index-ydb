@@ -51,6 +51,52 @@ vector_store = YDBVectorStore(
 )
 ```
 
+### Authentication
+
+Pass `credentials` to `YDBVectorStore` alongside the connection settings shown
+above. Omit it for anonymous access. For a TLS endpoint, set `secure=True`.
+
+**Username and password**
+
+```python
+import os
+
+vector_store = YDBVectorStore(credentials={
+    "username": os.environ["YDB_USER"],
+    "password": os.environ["YDB_PASSWORD"],
+})
+```
+
+**Access token**
+
+```python
+import os
+
+vector_store = YDBVectorStore(credentials={"token": os.environ["YDB_TOKEN"]})
+```
+
+**Service account key**
+
+Load the authorized key file as a JSON object.
+
+```python
+import json
+
+with open("authorized_key.json", encoding="utf-8") as key_file:
+    vector_store = YDBVectorStore(credentials={"service_account_json": json.load(key_file)})
+```
+
+**YDB Python SDK credentials**
+
+Pass a credentials object directly. For example, on a Yandex Cloud VM with an
+attached service account, use the metadata service.
+
+```python
+import ydb.iam
+
+vector_store = YDBVectorStore(credentials=ydb.iam.MetadataUrlCredentials())
+```
+
 ## Metadata filters
 
 Pass LlamaIndex `MetadataFilters` to the retriever. Any top-level metadata key
